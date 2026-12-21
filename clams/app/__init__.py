@@ -1958,7 +1958,8 @@ class ClamsGGUFPromptableApp(ClamsPromptableApp):
     and the SDK derives the ``model`` runtime parameter from it. For
     the llama-server launcher, a model id is ``<hub repo>`` or
     ``<hub repo>:<quantization>``; the variant picks the GGUF file
-    (and the repo's ``mmproj`` file, for vision input) by name.
+    (and the repo's ``mmproj`` file, for image and audio input) by
+    name.
     :py:attr:`MODEL_FILES` names the files explicitly when that is
     ambiguous. Example::
 
@@ -2202,7 +2203,14 @@ class ClamsGGUFPromptableApp(ClamsPromptableApp):
         """
         Run N independent prompts against the server, as many at a time
         as the server has slots, and return N outputs in order. Images
-        go to the server as base64 data URLs. A prompt that fails is
+        go to the server as base64 data URLs. An audio input is
+        WAV-encoded audio as ``bytes``, held in memory, and goes to the
+        server in base64; the app decodes the source media, resamples
+        and cuts the audio to what its model takes, and encodes the
+        samples as WAV.
+        Whether a model takes images or audio depends on the model and
+        its ``mmproj`` file; the server rejects a prompt with media the
+        model cannot read. A prompt that fails is
         logged and yields ``''``, as in the HF backend, except a prompt
         longer than the context of a server slot (see
         :py:attr:`LLAMA_ARGS`): that is a configuration problem, so it
@@ -2215,10 +2223,10 @@ class ClamsGGUFPromptableApp(ClamsPromptableApp):
         filled in, and the last reply is returned.
 
         :raises RuntimeError: if no model is loaded.
-        :raises ValueError: for audio input, which this backend does
-            not support yet, or a prompt that does not fit in the
-            context of a server slot; the prompts not yet sent are
-            then dropped.
+        :raises ValueError: if ``images`` and ``audios`` are both given
+            with different outer lengths, or for a prompt that does not
+            fit in the context of a server slot; the prompts not yet
+            sent are then dropped.
         """
         return self._run_prompts(
             prompt, system_prompt, images, audios, prompt_mode,
@@ -2237,13 +2245,17 @@ class ClamsGGUFPromptableApp(ClamsPromptableApp):
         """
         from concurrent.futures import ThreadPoolExecutor, as_completed
         from clams.backends.llamaserver import ContextSizeError
-        if audios is not None:
+        if images is not None and audios is not None \
+                and len(images) != len(audios):
             raise ValueError(
-                f"{type(self).__name__} does not support audio input.")
+                f"images and audios must have the same outer length "
+                f"when both are given; got "
+                f"{len(images)} vs {len(audios)}.")
         if self.server is None:
             raise RuntimeError(
                 "No model is loaded; call ``load_model`` first.")
-        n = len(images) if images is not None else 1
+        groups = images if images is not None else audios
+        n = len(groups) if groups is not None else 1
         if n == 0:
             return []
         params = self.build_request_params(**generation_params)
@@ -2255,14 +2267,17 @@ class ClamsGGUFPromptableApp(ClamsPromptableApp):
             conversation = self.build_conversation(
                 prompt, system_prompt=system_prompt,
                 images=images[i] if images is not None else None,
+                audios=audios[i] if audios is not None else None,
                 prompt_mode=prompt_mode)
             try:
                 return self._chat(conversation, params)
             except ContextSizeError as e:
                 n_images = len(images[i]) if images is not None else 0
+                n_audios = len(audios[i]) if audios is not None else 0
                 slot = getattr(self.server, 'slot_context', None)
                 raise ValueError(
-                    f"A prompt with {n_images} images does not fit in "
+                    f"A prompt with {n_images} images and {n_audios} "
+                    f"audio clips does not fit in "
                     f"the context of a server slot "
                     f"({slot or 'unknown'} tokens). Lower "
                     f"maxImagesPerPrompt, or give the server a larger "

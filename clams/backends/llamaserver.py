@@ -3,9 +3,10 @@ llama.cpp ``llama-server`` backend helpers.
 
 A CLAMS app that uses this backend runs its model in a private
 ``llama-server`` process: the app downloads a pinned GGUF file (and,
-for vision models, its ``mmproj`` projector file), starts the server
-on a free localhost port, talks to it through the OpenAI-compatible
-chat API, and stops it when the app exits. The server is never shared
+for models with image or audio input, its ``mmproj`` projector file),
+starts the server on a free localhost port, talks to it through the
+OpenAI-compatible chat API, and stops it when the app exits. The server
+is never shared
 with, or borrowed from, anything outside the app; model selection stays
 with the app.
 
@@ -17,7 +18,8 @@ with the app.
   ``llama-server`` process.
 * :func:`to_openai_messages` -- turn a conversation built by
   :py:meth:`clams.app.ClamsPromptableApp.build_conversation` into
-  OpenAI chat messages, with images as base64 data URLs.
+  OpenAI chat messages, with images as base64 data URLs and audio
+  clips as base64 ``input_audio`` parts.
 
 The ``llama-server`` binary itself is not a python dependency. It is
 found, in this order, from the ``binary`` argument, the
@@ -245,15 +247,34 @@ def _image_to_data_url(image: Any) -> str:
         buffer.getvalue()).decode()
 
 
+def _audio_to_input_audio(audio: Any) -> dict:
+    """
+    Encode an audio clip as the ``input_audio`` object of an OpenAI
+    chat message: WAV-encoded audio in base64.
+
+    :param audio: WAV-encoded audio as ``bytes``, held in memory. The
+        caller decodes the source media (e.g. with
+        ``mmif.utils.audio_document_helper``) and encodes the samples
+        as WAV (e.g. with the ``wave`` module on an ``io.BytesIO``).
+    :raises TypeError: if ``audio`` is not ``bytes``.
+    """
+    if not isinstance(audio, (bytes, bytearray)):
+        raise TypeError(
+            f"an audio input of the llama-server backend is WAV-encoded "
+            f"audio as bytes; got {type(audio).__name__}")
+    return {'data': base64.b64encode(audio).decode(), 'format': 'wav'}
+
+
 def to_openai_messages(conversation: List[dict]) -> List[dict]:
     """
     Convert a conversation in the SDK's chat format (see
     :py:meth:`clams.app.ClamsPromptableApp.build_conversation`) into
     OpenAI chat messages. Text parts pass through; image parts become
-    ``image_url`` parts with base64 data URLs.
+    ``image_url`` parts with base64 data URLs; audio parts become
+    ``input_audio`` parts with WAV-encoded audio, given as ``bytes``,
+    in base64.
 
-    :raises ValueError: for audio parts, which this backend does not
-        support yet.
+    :raises ValueError: for a content part of any other type.
     """
     messages = []
     for message in conversation:
@@ -269,6 +290,11 @@ def to_openai_messages(conversation: List[dict]) -> List[dict]:
                         'type': 'image_url',
                         'image_url': {'url': _image_to_data_url(
                             part['image'])}})
+                elif kind == 'audio':
+                    parts.append({
+                        'type': 'input_audio',
+                        'input_audio': _audio_to_input_audio(
+                            part['audio'])})
                 else:
                     raise ValueError(
                         f"content part type {kind!r} is not supported by "
@@ -323,8 +349,8 @@ class LlamaServer:
 
     :param model_path: local path of the GGUF model file (the first
         shard for a sharded model).
-    :param mmproj_path: local path of the projector file for vision
-        input, or ``None``.
+    :param mmproj_path: local path of the projector file for image and
+        audio input, or ``None``.
     :param binary: ``llama-server`` executable; see
         :func:`find_llama_server`.
     :param host: interface to bind; keep the default so the server is

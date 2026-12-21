@@ -4,6 +4,7 @@ Tests for the llama-server backend (``clams.backends.llamaserver``) and
 HTTP server with the same command line and endpoints) stands in for
 llama.cpp, so no binary, GPU or network is needed.
 """
+import base64
 import contextlib
 import json
 import os
@@ -91,6 +92,10 @@ FAKE_SERVER = textwrap.dedent('''\
             images = sum(
                 1 for m in messages if isinstance(m['content'], list)
                 for p in m['content'] if p['type'] == 'image_url')
+            audios = [
+                p['input_audio'] for m in messages
+                if isinstance(m['content'], list)
+                for p in m['content'] if p['type'] == 'input_audio']
             last_user = [m for m in messages if m['role'] == 'user'][-1]
             content = last_user['content']
             if isinstance(content, list):
@@ -105,7 +110,8 @@ FAKE_SERVER = textwrap.dedent('''\
             # optional decode time, longer for prompts with more images
             time.sleep(images * float(os.environ.get(
                 'FAKE_LLAMA_SECONDS_PER_IMAGE', 0)))
-            echo ={{'images': images, 'last_user': content,
+            echo ={{'images': images, 'audios': audios,
+                    'last_user': content,
                     'started': started, 'ended': time.time(),
                     'roles': [m['role'] for m in messages],
                     'assistant': [m['content'] for m in messages
@@ -245,9 +251,24 @@ class TestMessageConversion(unittest.TestCase):
         self.assertEqual(parts[0]['type'], 'image_url')
         self.assertEqual(parts[1], {'type': 'text', 'text': 'describe'})
 
-    def test_audio_parts_raise(self):
+    def test_audio_parts_become_input_audio_parts(self):
+        clip = b'RIFF\x00\x00\x00\x00WAVE'
         conversation = [{'role': 'user', 'content': [
-            {'type': 'audio', 'audio': b''}]}]
+            {'type': 'audio', 'audio': clip},
+            {'type': 'text', 'text': 'transcribe'}]}]
+        parts = llamaserver.to_openai_messages(conversation)[0]['content']
+        self.assertEqual(parts[0], {
+            'type': 'input_audio', 'input_audio': {
+                'data': base64.b64encode(clip).decode(), 'format': 'wav'}})
+        self.assertEqual(parts[1], {'type': 'text', 'text': 'transcribe'})
+
+    def test_decoded_audio_samples_raise(self):
+        with self.assertRaises(TypeError):
+            llamaserver._audio_to_input_audio(np.zeros(16, dtype=np.float32))
+
+    def test_unknown_parts_raise(self):
+        conversation = [{'role': 'user', 'content': [
+            {'type': 'video', 'video': b''}]}]
         with self.assertRaises(ValueError):
             llamaserver.to_openai_messages(conversation)
 
@@ -604,10 +625,32 @@ class TestGGUFPromptableApp(FakeServerMixin, unittest.TestCase):
         self.assertEqual(output['roles'], ['user', 'assistant', 'user'])
         self.assertEqual(output['assistant'], ['a1'])
 
-    def test_audio_input_raises(self):
+    def test_audio_only_prompts_are_sent(self):
         app = self.make_app()
-        with self.assertRaises(ValueError):
-            app.generate(['hi'], audios=[[b'']])
+        clips = [[b'RIFFone'], [b'RIFFtwo', b'RIFFthree'], []]
+        outputs = [json.loads(o) for o in app.generate(
+            ['transcribe'], audios=clips)]
+        self.assertEqual(
+            [[base64.b64decode(a['data']) for a in o['audios']]
+             for o in outputs], clips)
+        self.assertEqual([o['images'] for o in outputs], [0, 0, 0])
+        self.assertEqual(outputs[0]['last_user'], 'transcribe')
+
+    def test_images_and_audios_go_in_the_same_prompt(self):
+        app = self.make_app()
+        outputs = [json.loads(o) for o in app.generate_batched(
+            ['describe'],
+            images=[[Image.new('RGB', (4, 4))], []],
+            audios=[[b'RIFFone'], [b'RIFFtwo']])]
+        self.assertEqual([o['images'] for o in outputs], [1, 0])
+        self.assertEqual(
+            [[base64.b64decode(a['data']) for a in o['audios']]
+             for o in outputs], [[b'RIFFone'], [b'RIFFtwo']])
+
+    def test_mismatched_images_and_audios_raise(self):
+        app = self.make_app()
+        with self.assertRaisesRegex(ValueError, 'same outer length'):
+            app.generate(['hi'], images=[[], []], audios=[[b'RIFF']])
 
     def test_generate_without_model_raises(self):
         app = self.make_app(self.MULTI_AV)
