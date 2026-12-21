@@ -36,6 +36,10 @@ jobs:
     name: "📦 Build and upload to PyPI"
     needs: check-pypi
     if: needs.check-pypi.outputs.exists == 'false'
+    # for the changelog push to main and the lookup of release PRs
+    permissions:
+      contents: write
+      pull-requests: read
     uses: clamsproject/.github/.github/workflows/sdk-publish-pyproj.yml@main
     secrets: inherit
 

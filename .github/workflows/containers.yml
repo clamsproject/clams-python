@@ -12,6 +12,10 @@ on:
         description: 'version to tag images'
         required: true
 
+permissions:
+  contents: read
+  packages: write
+
 jobs:
   set-version:
     runs-on: ubuntu-latest
@@ -36,13 +40,23 @@ jobs:
     runs-on: ubuntu-latest
     needs: ['set-version']
     steps:
-    - name: "⏱️ Wait up to 20 minutes for the new clams-python is deployed on PyPI"
-      uses: nev7n/wait_for_response@v1
-      with:
-        url: "https://pypi.org/pypi/clams-python/${{ needs.set-version.outputs.version }}/json"
-        responseCode: 200
-        timeout: 1200000
-        interval: 5000
+    - name: "⏱️ Wait up to 20 minutes for pip to see the new clams-python on PyPI"
+      env:
+        VERSION: ${{ needs.set-version.outputs.version }}
+      run: |
+        for i in $(seq 120); do
+          if curl -sf -H 'Accept: application/vnd.pypi.simple.v1+json' \
+              https://pypi.org/simple/clams-python/ \
+              | jq -e --arg v "$VERSION" '.versions | index($v)' > /dev/null; then
+            echo "clams-python $VERSION is on the PyPI index"
+            # other cache nodes may lag the one this runner reached
+            sleep 60
+            exit 0
+          fi
+          sleep 10
+        done
+        echo "clams-python $VERSION did not appear on the PyPI index in 20 minutes"
+        exit 1
 
   call-build-base:
     name: "🤙 Call container workflow with the base"

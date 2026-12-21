@@ -5,15 +5,18 @@ on:
     types:
       - opened
       - transferred
-  pull_request_target:
+  pull_request:
     types:
       - opened
+
+permissions: {}
 
 jobs:
   call-assign:
     name: "🤙 Call GHP workflow"
     uses: clamsproject/.github/.github/workflows/repo-issue-project.yml@main
-    secrets: inherit
+    secrets:
+      GH_CLAMSBOT_TOKEN: ${{ secrets.GH_CLAMSBOT_TOKEN }}
     with:
       projectnum: 12
 
