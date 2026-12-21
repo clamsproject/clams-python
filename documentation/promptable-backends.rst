@@ -82,8 +82,10 @@ the latest release of each backend, built with CUDA support.
      - GPU name, total, available and peak memory
      - GPU name and total memory only
    * - Audio input
-     - supported, if the model takes audio
-     - not supported
+     - supported, if the model takes audio; the processor of the model
+       sets the accepted inputs
+     - supported, if the model takes audio; an input is WAV-encoded
+       audio as ``bytes``
    * - Status
      - stable
      - experimental

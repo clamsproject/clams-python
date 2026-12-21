@@ -688,8 +688,8 @@ differences:
    ``<hub repo>:<quantization>`` (e.g.
    ``ggml-org/gemma-4-E4B-it-GGUF:Q8_0``), and the values are commit
    hashes of the GGUF repository. The quantization tag picks the model
-   file, and the repository's ``mmproj`` file is picked for vision
-   input.
+   file, and the repository's ``mmproj`` file is picked for image and
+   audio input.
 2. ``MODEL_FILES`` names the files explicitly for a repository where the
    tag does not pick exactly one file (several projectors, draft
    models, shards).
@@ -699,7 +699,17 @@ differences:
 
 The ``model`` parameter, family and singleton handling, and the
 ``model`` refinement into ``appConfiguration`` work as for HF apps.
-Audio input is not supported yet.
+
+Audio goes to the model through the ``audios`` argument of
+:meth:`~clams.app.ClamsGGUFPromptableApp.generate`, as images go
+through ``images``. An audio input is WAV-encoded audio as ``bytes``,
+held in memory; no file is written. The app reads the audio of a
+document with ``mmif.utils.audio_document_helper``, which decodes and
+resamples it, cuts it to what its model takes, and encodes the samples
+as WAV, for example with the ``wave`` module on an ``io.BytesIO``. The
+SDK does not check that a model takes audio:
+that depends on the model and its ``mmproj`` file, and the server
+rejects a prompt with media the model cannot read.
 
 GGUF apps have no ``parallelPrompts`` parameter. ``llama-server``
 decodes at most as many requests together as it has slots, a number

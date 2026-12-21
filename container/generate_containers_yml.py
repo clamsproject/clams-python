@@ -52,6 +52,8 @@ def generate_workflow(container_files, dependencies, output_file):
         # Write the static configuration part
         f.write("name: \"📦 Publish (base images)\"\n\n")
         f.write("on:\n  push:\n    tags:\n      - '[0-9]+.[0-9]+.[0-9]+'\n  workflow_dispatch:\n    inputs:\n      version:\n        description: 'version to tag images'\n        required: true\n\n")
+        # the called container.yml pushes images to ghcr with GITHUB_TOKEN
+        f.write("permissions:\n  contents: read\n  packages: write\n\n")
         f.write("jobs:\n")
         f.write("  set-version:\n")
         f.write("    runs-on: ubuntu-latest\n")
@@ -76,13 +78,25 @@ def generate_workflow(container_files, dependencies, output_file):
         f.write("    runs-on: ubuntu-latest\n")
         f.write("    needs: ['set-version']\n")
         f.write("    steps:\n")
-        f.write("    - name: \"⏱️ Wait up to 20 minutes for the new clams-python is deployed on PyPI\"\n")
-        f.write("      uses: nev7n/wait_for_response@v1\n")
-        f.write("      with:\n")
-        f.write("        url: \"https://pypi.org/pypi/clams-python/${{ needs.set-version.outputs.version }}/json\"\n")
-        f.write("        responseCode: 200\n")
-        f.write("        timeout: 1200000\n")
-        f.write("        interval: 5000\n")
+        # pip reads the package's index page, which PyPI's cache updates
+        # later than the release's JSON API, so wait on the index itself
+        f.write("    - name: \"⏱️ Wait up to 20 minutes for pip to see the new clams-python on PyPI\"\n")
+        f.write("      env:\n")
+        f.write("        VERSION: ${{ needs.set-version.outputs.version }}\n")
+        f.write("      run: |\n")
+        f.write("        for i in $(seq 120); do\n")
+        f.write("          if curl -sf -H 'Accept: application/vnd.pypi.simple.v1+json' \\\n")
+        f.write("              https://pypi.org/simple/clams-python/ \\\n")
+        f.write("              | jq -e --arg v \"$VERSION\" '.versions | index($v)' > /dev/null; then\n")
+        f.write("            echo \"clams-python $VERSION is on the PyPI index\"\n")
+        f.write("            # other cache nodes may lag the one this runner reached\n")
+        f.write("            sleep 60\n")
+        f.write("            exit 0\n")
+        f.write("          fi\n")
+        f.write("          sleep 10\n")
+        f.write("        done\n")
+        f.write("        echo \"clams-python $VERSION did not appear on the PyPI index in 20 minutes\"\n")
+        f.write("        exit 1\n")
 
         # Sort jobs: base first, then by number of dependencies, dependencies and filename
         sorted_files = sorted(container_files, key=lambda x: (x != 'Containerfile', len(dependencies.get(x, [])), '-'.join(dependencies.get(x, [])), x))
